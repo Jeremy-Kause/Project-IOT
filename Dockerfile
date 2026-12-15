@@ -2,7 +2,7 @@
 FROM node:20-alpine AS client-build
 WORKDIR /client
 COPY client/package*.json ./
-RUN npm install
+RUN npm ci
 COPY client/ ./
 RUN npm run build
 
@@ -10,11 +10,12 @@ RUN npm run build
 FROM node:20-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 COPY server.js db.js ./
 COPY --from=client-build /client/dist ./client/dist
 
 ENV NODE_ENV=production
 EXPOSE 3001
+USER node
 
 CMD ["node", "server.js"]

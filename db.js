@@ -14,6 +14,10 @@ if (isPostgres) {
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
   });
+  // Neon mematikan koneksi idle setelah ~5 menit; wajib tangani agar server tidak crash
+  pgPool.on('error', (err) => {
+    console.error('[DB] Koneksi idle PostgreSQL terputus:', err.message);
+  });
 } else {
   const mysql = require('mysql2/promise');
   mysqlPool = mysql.createPool({
@@ -335,9 +339,15 @@ async function ambilDataTerbaruSesi(sesiId, limit = 60) {
   return rows.reverse();
 }
 
+async function closeDB() {
+  if (pgPool) await pgPool.end();
+  if (mysqlPool) await mysqlPool.end();
+}
+
 module.exports = {
   dbType: isPostgres ? 'PostgreSQL' : 'MySQL',
   initDB,
+  closeDB,
   registerPengguna,
   loginPengguna,
   mulaiSesi,

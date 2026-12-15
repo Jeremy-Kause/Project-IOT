@@ -7,12 +7,21 @@ const mqtt = require('mqtt');
 const db = require('./db');
 
 const PORT = Number(process.env.PORT) || 3001;
+const IS_PROD = process.env.NODE_ENV === 'production';
 const MQTT_BROKER = process.env.MQTT_BROKER || 'mqtt://broker.emqx.io:1883';
 const TOPIC_GYRO = process.env.TOPIC_GYRO || 'jerdan/iot/gyro';
 const TOPIC_CONTROL = process.env.TOPIC_CONTROL || 'jerdan/iot/control';
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash('sha256')
+    .update(process.env.DATABASE_URL || 'iot-getaran-local-secret')
+    .digest('hex');
 
 const app = express();
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '16kb' }));
 
 const reactDist = path.join(__dirname, 'client', 'dist');
 if (fs.existsSync(reactDist)) {
@@ -24,34 +33,71 @@ let dbReady = false;
 let mqttConnected = false;
 let sesiAktif = null;
 let prosesSesiPromise = null;
+let mqttClient = null;
 const sseClients = new Set();
-const loginSessions = new Map();
 
-// ===================== HELPER COOKIE & AUTH =====================
-function ambilTokenCookie(req) {
+// ===================== HELPER COOKIE & AUTH (STATELESS) =====================
+// Menggunakan signed cookie agar user tidak ter-logout saat container Render sleep/restart
+function buatTokenSesi(user) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      id: user.id,
+      username: user.username,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function bacaTokenSesi(token) {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data?.username || !data?.exp || Date.now() > data.exp) return null;
+    return { id: data.id, username: data.username };
+  } catch {
+    return null;
+  }
+}
+
+function ambilUserCookie(req) {
   const header = req.headers.cookie || '';
   for (const part of header.split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === 'sid') return decodeURIComponent(v.join('='));
+    if (k === 'sid') {
+      try {
+        return bacaTokenSesi(decodeURIComponent(v.join('=')));
+      } catch {
+        return null;
+      }
+    }
   }
   return null;
 }
 
-function setCookieLogin(res, token) {
+function setCookieLogin(res, user) {
+  const token = buatTokenSesi(user);
   const maxAge = 7 * 24 * 60 * 60;
+  const secure = IS_PROD ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`
+    `sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure}`
   );
 }
 
 function hapusCookieLogin(res) {
-  res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  const secure = IS_PROD ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
 }
 
 function wajibLogin(req, res, next) {
-  const token = ambilTokenCookie(req);
-  const user = token ? loginSessions.get(token) : null;
+  const user = ambilUserCookie(req);
   if (!user) return res.status(401).json({ error: 'Silakan login terlebih dahulu' });
   req.user = user;
   next();
@@ -61,7 +107,11 @@ function wajibLogin(req, res, next) {
 function kirimSSE(event, payload) {
   const pesan = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of sseClients) {
-    res.write(pesan);
+    try {
+      res.write(pesan);
+    } catch {
+      sseClients.delete(res);
+    }
   }
 }
 
@@ -129,31 +179,31 @@ async function tanganiDataGyro(data) {
 }
 
 function mulaiMQTT() {
-  const client = mqtt.connect(MQTT_BROKER, {
+  mqttClient = mqtt.connect(MQTT_BROKER, {
     reconnectPeriod: 5000,
     clientId: `web-getaran-${Math.random().toString(16).slice(2, 10)}`,
   });
 
-  client.on('connect', () => {
+  mqttClient.on('connect', () => {
     mqttConnected = true;
     console.log(`[MQTT] Terhubung ke ${MQTT_BROKER}`);
-    client.subscribe([TOPIC_GYRO, TOPIC_CONTROL], (err) => {
+    mqttClient.subscribe([TOPIC_GYRO, TOPIC_CONTROL], (err) => {
       if (err) console.error('[MQTT] Gagal subscribe:', err.message);
       else console.log(`[MQTT] Subscribe: ${TOPIC_GYRO}, ${TOPIC_CONTROL}`);
     });
     broadcastStatus();
   });
 
-  client.on('close', () => {
+  mqttClient.on('close', () => {
     mqttConnected = false;
     broadcastStatus();
   });
 
-  client.on('error', (err) => {
+  mqttClient.on('error', (err) => {
     console.error('[MQTT] Error:', err.message);
   });
 
-  client.on('message', async (topic, message) => {
+  mqttClient.on('message', async (topic, message) => {
     const teks = message.toString().trim();
     try {
       if (topic === TOPIC_CONTROL) {
@@ -171,13 +221,11 @@ function mulaiMQTT() {
 
 // ===================== ROUTES PUBLIC & AUTH =====================
 app.get('/health', (req, res) => {
-  res.json({ ok: true, dbReady, mqttConnected, rekam: Boolean(sesiAktif) });
+  res.json({ ok: true, db: db.dbType, dbReady, mqttConnected, rekam: Boolean(sesiAktif) });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const token = ambilTokenCookie(req);
-  const user = token ? loginSessions.get(token) : null;
-  res.json({ user: user || null });
+  res.json({ user: ambilUserCookie(req) });
 });
 
 app.post('/api/auth/register', async (req, res) => {
@@ -185,18 +233,16 @@ app.post('/api/auth/register', async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
 
-  if (username.length < 3) {
-    return res.status(400).json({ error: 'Username (Nama/NIM) minimal 3 karakter' });
+  if (username.length < 3 || username.length > 64) {
+    return res.status(400).json({ error: 'Username (Nama/NIM) harus 3–64 karakter' });
   }
-  if (password.length < 3) {
-    return res.status(400).json({ error: 'Password minimal 3 karakter' });
+  if (password.length < 3 || password.length > 100) {
+    return res.status(400).json({ error: 'Password harus 3–100 karakter' });
   }
 
   try {
     const user = await db.registerPengguna(username, password);
-    const token = crypto.randomBytes(24).toString('hex');
-    loginSessions.set(token, user);
-    setCookieLogin(res, token);
+    setCookieLogin(res, user);
     res.status(201).json({ user });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
@@ -221,9 +267,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!user) {
       return res.status(401).json({ error: 'Username atau password salah' });
     }
-    const token = crypto.randomBytes(24).toString('hex');
-    loginSessions.set(token, user);
-    setCookieLogin(res, token);
+    setCookieLogin(res, user);
     res.json({ user });
   } catch (err) {
     console.error('[AUTH] Login error:', err.message);
@@ -232,8 +276,6 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  const token = ambilTokenCookie(req);
-  if (token) loginSessions.delete(token);
   hapusCookieLogin(res);
   res.json({ ok: true });
 });
@@ -241,8 +283,9 @@ app.post('/api/auth/logout', (req, res) => {
 // ===================== ROUTES LIVE & HISTORI =====================
 app.get('/api/live', wajibLogin, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
   sseClients.add(res);
@@ -266,7 +309,15 @@ app.get('/api/live', wajibLogin, async (req, res) => {
     })}\n\n`
   );
 
-  const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000);
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      sseClients.delete(res);
+    }
+  }, 25000);
+
   req.on('close', () => {
     clearInterval(keepAlive);
     sseClients.delete(res);
@@ -306,8 +357,9 @@ app.get('*', (req, res) => {
   res.status(503).send('Frontend React belum dibuild. Jalankan: npm run build di folder web/');
 });
 
-// ===================== STARTUP =====================
-async function start() {
+// ===================== STARTUP & SHUTDOWN =====================
+async function cobaKoneksiDB() {
+  if (dbReady) return;
   try {
     await db.initDB();
     dbReady = true;
@@ -315,15 +367,36 @@ async function start() {
     console.log(
       `[DB] ${db.dbType} siap.` + (sesiAktif ? ` Melanjutkan ${sesiAktif.nama_rekaman}.` : '')
     );
+    broadcastStatus();
   } catch (err) {
-    console.error(`[DB] Gagal koneksi ${db.dbType}:`, err.message);
+    console.error(`[DB] Gagal koneksi ${db.dbType}, akan coba lagi dalam 10 detik:`, err.message);
   }
+}
+
+async function start() {
+  await cobaKoneksiDB();
+  const dbRetry = setInterval(() => {
+    if (dbReady) clearInterval(dbRetry);
+    else cobaKoneksiDB();
+  }, 10000);
 
   mulaiMQTT();
 
-  app.listen(PORT, () => {
-    console.log(`[WEB] Server berjalan di http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[WEB] Server berjalan di port ${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
+
+  const shutdown = async () => {
+    clearInterval(dbRetry);
+    if (mqttClient) mqttClient.end(true);
+    server.close(async () => {
+      await db.closeDB().catch(() => {});
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 start();
