@@ -298,7 +298,7 @@ async function detailSesi(sesiId) {
     if (sesiRes.rows.length === 0) return null;
 
     const dataRes = await pgPool.query(
-      'SELECT id, waktu, rms, status FROM getaran WHERE sesi_id = $1 ORDER BY waktu ASC, id ASC',
+      'SELECT id, waktu, rms, norm, status FROM getaran WHERE sesi_id = $1 ORDER BY waktu ASC, id ASC',
       [sesiId]
     );
     return { sesi: sesiRes.rows[0], data: dataRes.rows };
@@ -318,7 +318,7 @@ async function detailSesi(sesiId) {
   if (sesiRows.length === 0) return null;
 
   const [dataRows] = await mysqlPool.query(
-    'SELECT id, waktu, rms, status FROM getaran WHERE sesi_id = ? ORDER BY waktu ASC, id ASC',
+    'SELECT id, waktu, rms, norm, status FROM getaran WHERE sesi_id = ? ORDER BY waktu ASC, id ASC',
     [sesiId]
   );
   return { sesi: sesiRows[0], data: dataRows };

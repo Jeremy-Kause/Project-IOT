@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import VibrationChart from './VibrationChart';
-import { fmtTanggal } from '../utils/format';
+import { fmtJam, fmtTanggal } from '../utils/format';
 
 export default function HistoriView({ refreshSignal }) {
   const [sesiList, setSesiList] = useState([]);
@@ -127,11 +127,38 @@ export default function HistoriView({ refreshSignal }) {
       {loading ? (
         <div className="chart-empty">Memuat...</div>
       ) : (
-        <VibrationChart
-          data={detail?.data || []}
-          showBrush={true}
-          emptyText="Belum ada data"
-        />
+        <>
+          <VibrationChart
+            data={detail?.data || []}
+            showBrush={true}
+            emptyText="Belum ada data"
+          />
+
+          {detail?.data?.length > 0 && (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Waktu</th>
+                    <th>RMS (dps)</th>
+                    <th>Norm</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detail.data.map((r) => (
+                    <tr key={r.id}>
+                      <td>{fmtJam(r.waktu)}</td>
+                      <td>{Number(r.rms).toFixed(2)}</td>
+                      <td>{Number(r.norm ?? 0).toFixed(3)}</td>
+                      <td className="td-status">{r.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
