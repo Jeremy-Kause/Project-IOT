@@ -1,0 +1,16 @@
+{
+  "name": "iot-getaran-web",
+  "version": "1.0.0",
+  "description": "Backend MQTT + Auth Sederhana + Web UI React Monitoring Getaran Motor",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "npm --prefix client install && npm --prefix client run build"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mqtt": "^5.10.3",
+    "mysql2": "^3.12.0"
+  }
+}
