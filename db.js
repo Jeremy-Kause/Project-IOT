@@ -1,19 +1,81 @@
-const mysql = require('mysql2/promise');
+const isPostgres = Boolean(process.env.DATABASE_URL);
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT) || 3306,
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'iot_getaran',
-  waitForConnections: true,
-  connectionLimit: 10,
-  timezone: '+07:00',
-});
+let pgPool = null;
+let mysqlPool = null;
 
-// Pastikan 3 tabel tersedia
+if (isPostgres) {
+  const { Pool } = require('pg');
+  const url = process.env.DATABASE_URL;
+  const isLocal = url.includes('localhost') || url.includes('127.0.0.1');
+  pgPool = new Pool({
+    connectionString: url,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+} else {
+  const mysql = require('mysql2/promise');
+  mysqlPool = mysql.createPool({
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT) || 3306,
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME || 'iot_getaran',
+    waitForConnections: true,
+    connectionLimit: 10,
+    timezone: '+07:00',
+  });
+}
+
 async function initDB() {
-  await pool.query(`
+  if (isPostgres) {
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS pengguna (
+        id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        username     TEXT NOT NULL UNIQUE,
+        password     TEXT NOT NULL,
+        dibuat_pada  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS sesi_rekaman (
+        id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        nama_rekaman   TEXT,
+        waktu_mulai    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        waktu_selesai  TIMESTAMPTZ,
+        status_sesi    TEXT NOT NULL DEFAULT 'AKTIF' CHECK (status_sesi IN ('AKTIF', 'SELESAI'))
+      );
+    `);
+
+    await pgPool.query(`
+      CREATE INDEX IF NOT EXISTS idx_sesi_waktu_mulai
+        ON sesi_rekaman (waktu_mulai DESC);
+    `);
+
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS getaran (
+        id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        sesi_id   BIGINT NOT NULL REFERENCES sesi_rekaman(id) ON DELETE CASCADE,
+        waktu     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        gx        DOUBLE PRECISION NOT NULL,
+        gy        DOUBLE PRECISION NOT NULL,
+        gz        DOUBLE PRECISION NOT NULL,
+        rms       DOUBLE PRECISION NOT NULL,
+        norm      DOUBLE PRECISION NOT NULL,
+        status    TEXT NOT NULL CHECK (status IN ('RINGAN', 'SEDANG', 'BERAT'))
+      );
+    `);
+
+    await pgPool.query(`
+      CREATE INDEX IF NOT EXISTS idx_getaran_sesi_waktu
+        ON getaran (sesi_id, waktu ASC);
+    `);
+    return;
+  }
+
+  await mysqlPool.query(`
     CREATE TABLE IF NOT EXISTS pengguna (
       id           INT AUTO_INCREMENT PRIMARY KEY,
       username     VARCHAR(64) NOT NULL UNIQUE,
@@ -22,7 +84,7 @@ async function initDB() {
     ) ENGINE=InnoDB
   `);
 
-  await pool.query(`
+  await mysqlPool.query(`
     CREATE TABLE IF NOT EXISTS sesi_rekaman (
       id             INT AUTO_INCREMENT PRIMARY KEY,
       nama_rekaman   VARCHAR(50) NULL DEFAULT NULL,
@@ -33,7 +95,7 @@ async function initDB() {
     ) ENGINE=InnoDB
   `);
 
-  await pool.query(`
+  await mysqlPool.query(`
     CREATE TABLE IF NOT EXISTS getaran (
       id        INT AUTO_INCREMENT PRIMARY KEY,
       sesi_id   INT NOT NULL,
@@ -55,7 +117,14 @@ async function initDB() {
 
 // ===================== AUTH SEDERHANA =====================
 async function registerPengguna(username, password) {
-  const [res] = await pool.query(
+  if (isPostgres) {
+    const res = await pgPool.query(
+      'INSERT INTO pengguna (username, password) VALUES ($1, $2) RETURNING id, username',
+      [username, password]
+    );
+    return res.rows[0];
+  }
+  const [res] = await mysqlPool.query(
     'INSERT INTO pengguna (username, password) VALUES (?, ?)',
     [username, password]
   );
@@ -63,7 +132,14 @@ async function registerPengguna(username, password) {
 }
 
 async function loginPengguna(username, password) {
-  const [rows] = await pool.query(
+  if (isPostgres) {
+    const res = await pgPool.query(
+      'SELECT id, username FROM pengguna WHERE username = $1 AND password = $2 LIMIT 1',
+      [username, password]
+    );
+    return res.rows[0] || null;
+  }
+  const [rows] = await mysqlPool.query(
     'SELECT id, username FROM pengguna WHERE username = ? AND password = ? LIMIT 1',
     [username, password]
   );
@@ -72,18 +148,27 @@ async function loginPengguna(username, password) {
 
 // ===================== SESI REKAMAN =====================
 async function mulaiSesi() {
-  await pool.query(
+  if (isPostgres) {
+    await pgPool.query(
+      "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE status_sesi = 'AKTIF'"
+    );
+    const ins = await pgPool.query(
+      "INSERT INTO sesi_rekaman (status_sesi) VALUES ('AKTIF') RETURNING id, waktu_mulai, waktu_selesai, status_sesi"
+    );
+    const sesi = ins.rows[0];
+    const nama = `Rekaman ${sesi.id}`;
+    await pgPool.query('UPDATE sesi_rekaman SET nama_rekaman = $1 WHERE id = $2', [nama, sesi.id]);
+    return { ...sesi, nama_rekaman: nama };
+  }
+
+  await mysqlPool.query(
     "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE status_sesi = 'AKTIF'"
   );
-
-  const [res] = await pool.query(
-    "INSERT INTO sesi_rekaman (status_sesi) VALUES ('AKTIF')"
-  );
+  const [res] = await mysqlPool.query("INSERT INTO sesi_rekaman (status_sesi) VALUES ('AKTIF')");
   const id = res.insertId;
   const nama = `Rekaman ${id}`;
-  await pool.query('UPDATE sesi_rekaman SET nama_rekaman = ? WHERE id = ?', [nama, id]);
-
-  const [rows] = await pool.query(
+  await mysqlPool.query('UPDATE sesi_rekaman SET nama_rekaman = ? WHERE id = ?', [nama, id]);
+  const [rows] = await mysqlPool.query(
     'SELECT id, nama_rekaman, waktu_mulai, waktu_selesai, status_sesi FROM sesi_rekaman WHERE id = ?',
     [id]
   );
@@ -91,26 +176,45 @@ async function mulaiSesi() {
 }
 
 async function tutupSesi(sesiId = null) {
+  if (isPostgres) {
+    if (sesiId) {
+      const res = await pgPool.query(
+        "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE id = $1 RETURNING id, nama_rekaman, waktu_mulai, waktu_selesai, status_sesi",
+        [sesiId]
+      );
+      return res.rows[0] || null;
+    }
+    await pgPool.query(
+      "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE status_sesi = 'AKTIF'"
+    );
+    return null;
+  }
+
   if (sesiId) {
-    await pool.query(
+    await mysqlPool.query(
       "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE id = ?",
       [sesiId]
     );
-    const [rows] = await pool.query(
+    const [rows] = await mysqlPool.query(
       'SELECT id, nama_rekaman, waktu_mulai, waktu_selesai, status_sesi FROM sesi_rekaman WHERE id = ?',
       [sesiId]
     );
     return rows[0] || null;
   }
-
-  await pool.query(
+  await mysqlPool.query(
     "UPDATE sesi_rekaman SET waktu_selesai = NOW(), status_sesi = 'SELESAI' WHERE status_sesi = 'AKTIF'"
   );
   return null;
 }
 
 async function ambilSesiAktif() {
-  const [rows] = await pool.query(
+  if (isPostgres) {
+    const res = await pgPool.query(
+      "SELECT id, nama_rekaman, waktu_mulai, waktu_selesai, status_sesi FROM sesi_rekaman WHERE status_sesi = 'AKTIF' ORDER BY id DESC LIMIT 1"
+    );
+    return res.rows[0] || null;
+  }
+  const [rows] = await mysqlPool.query(
     "SELECT id, nama_rekaman, waktu_mulai, waktu_selesai, status_sesi FROM sesi_rekaman WHERE status_sesi = 'AKTIF' ORDER BY id DESC LIMIT 1"
   );
   return rows[0] || null;
@@ -118,11 +222,20 @@ async function ambilSesiAktif() {
 
 // ===================== DATA GETARAN =====================
 async function simpanGetaran(sesiId, d) {
-  const [res] = await pool.query(
+  if (isPostgres) {
+    const res = await pgPool.query(
+      `INSERT INTO getaran (sesi_id, gx, gy, gz, rms, norm, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, sesi_id, waktu, rms, status`,
+      [sesiId, d.gx, d.gy, d.gz, d.rms, d.norm, d.status]
+    );
+    return res.rows[0];
+  }
+  const [res] = await mysqlPool.query(
     'INSERT INTO getaran (sesi_id, gx, gy, gz, rms, norm, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [sesiId, d.gx, d.gy, d.gz, d.rms, d.norm, d.status]
   );
-  const [rows] = await pool.query(
+  const [rows] = await mysqlPool.query(
     'SELECT id, sesi_id, waktu, rms, status FROM getaran WHERE id = ?',
     [res.insertId]
   );
@@ -130,25 +243,64 @@ async function simpanGetaran(sesiId, d) {
 }
 
 async function daftarSesi() {
-  const [rows] = await pool.query(
-    `SELECT
-       s.id,
-       COALESCE(s.nama_rekaman, CONCAT('Rekaman ', s.id)) AS nama_rekaman,
-       s.waktu_mulai,
-       s.waktu_selesai,
-       s.status_sesi,
-       COUNT(g.id) AS total_data
-     FROM sesi_rekaman s
-     LEFT JOIN getaran g ON g.sesi_id = s.id
-     GROUP BY s.id
-     ORDER BY s.waktu_mulai DESC
-     LIMIT 100`
-  );
+  if (isPostgres) {
+    const res = await pgPool.query(`
+      SELECT
+        s.id,
+        COALESCE(s.nama_rekaman, 'Rekaman ' || s.id) AS nama_rekaman,
+        s.waktu_mulai,
+        s.waktu_selesai,
+        s.status_sesi,
+        COUNT(g.id)::int AS total_data
+      FROM sesi_rekaman s
+      LEFT JOIN getaran g ON g.sesi_id = s.id
+      GROUP BY s.id
+      ORDER BY s.waktu_mulai DESC
+      LIMIT 100
+    `);
+    return res.rows;
+  }
+
+  const [rows] = await mysqlPool.query(`
+    SELECT
+      s.id,
+      COALESCE(s.nama_rekaman, CONCAT('Rekaman ', s.id)) AS nama_rekaman,
+      s.waktu_mulai,
+      s.waktu_selesai,
+      s.status_sesi,
+      COUNT(g.id) AS total_data
+    FROM sesi_rekaman s
+    LEFT JOIN getaran g ON g.sesi_id = s.id
+    GROUP BY s.id
+    ORDER BY s.waktu_mulai DESC
+    LIMIT 100
+  `);
   return rows.map((r) => ({ ...r, total_data: Number(r.total_data || 0) }));
 }
 
 async function detailSesi(sesiId) {
-  const [sesiRows] = await pool.query(
+  if (isPostgres) {
+    const sesiRes = await pgPool.query(
+      `SELECT
+         id,
+         COALESCE(nama_rekaman, 'Rekaman ' || id) AS nama_rekaman,
+         waktu_mulai,
+         waktu_selesai,
+         status_sesi
+       FROM sesi_rekaman
+       WHERE id = $1`,
+      [sesiId]
+    );
+    if (sesiRes.rows.length === 0) return null;
+
+    const dataRes = await pgPool.query(
+      'SELECT id, waktu, rms, status FROM getaran WHERE sesi_id = $1 ORDER BY waktu ASC, id ASC',
+      [sesiId]
+    );
+    return { sesi: sesiRes.rows[0], data: dataRes.rows };
+  }
+
+  const [sesiRows] = await mysqlPool.query(
     `SELECT
        id,
        COALESCE(nama_rekaman, CONCAT('Rekaman ', id)) AS nama_rekaman,
@@ -161,16 +313,22 @@ async function detailSesi(sesiId) {
   );
   if (sesiRows.length === 0) return null;
 
-  const [dataRows] = await pool.query(
+  const [dataRows] = await mysqlPool.query(
     'SELECT id, waktu, rms, status FROM getaran WHERE sesi_id = ? ORDER BY waktu ASC, id ASC',
     [sesiId]
   );
-
   return { sesi: sesiRows[0], data: dataRows };
 }
 
 async function ambilDataTerbaruSesi(sesiId, limit = 60) {
-  const [rows] = await pool.query(
+  if (isPostgres) {
+    const res = await pgPool.query(
+      'SELECT id, sesi_id, waktu, rms, status FROM getaran WHERE sesi_id = $1 ORDER BY id DESC LIMIT $2',
+      [sesiId, limit]
+    );
+    return res.rows.reverse();
+  }
+  const [rows] = await mysqlPool.query(
     'SELECT id, sesi_id, waktu, rms, status FROM getaran WHERE sesi_id = ? ORDER BY id DESC LIMIT ?',
     [sesiId, limit]
   );
@@ -178,6 +336,7 @@ async function ambilDataTerbaruSesi(sesiId, limit = 60) {
 }
 
 module.exports = {
+  dbType: isPostgres ? 'PostgreSQL' : 'MySQL',
   initDB,
   registerPengguna,
   loginPengguna,

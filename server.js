@@ -199,7 +199,7 @@ app.post('/api/auth/register', async (req, res) => {
     setCookieLogin(res, token);
     res.status(201).json({ user });
   } catch (err) {
-    if (err.code === 'ER_DUP_ENTRY') {
+    if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
       return res.status(409).json({ error: 'Username sudah terdaftar, silakan login' });
     }
     console.error('[AUTH] Register error:', err.message);
@@ -313,10 +313,10 @@ async function start() {
     dbReady = true;
     sesiAktif = await db.ambilSesiAktif();
     console.log(
-      '[DB] MySQL siap.' + (sesiAktif ? ` Melanjutkan ${sesiAktif.nama_rekaman}.` : '')
+      `[DB] ${db.dbType} siap.` + (sesiAktif ? ` Melanjutkan ${sesiAktif.nama_rekaman}.` : '')
     );
   } catch (err) {
-    console.error('[DB] Gagal koneksi MySQL:', err.message);
+    console.error(`[DB] Gagal koneksi ${db.dbType}:`, err.message);
   }
 
   mulaiMQTT();
