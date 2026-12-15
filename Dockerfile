@@ -15,7 +15,8 @@ COPY server.js db.js ./
 COPY --from=client-build /client/dist ./client/dist
 
 ENV NODE_ENV=production
-EXPOSE 3001
+ENV PORT=7860
+EXPOSE 7860
 USER node
 
 CMD ["node", "server.js"]

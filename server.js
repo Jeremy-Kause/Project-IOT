@@ -84,16 +84,16 @@ function ambilUserCookie(req) {
 function setCookieLogin(res, user) {
   const token = buatTokenSesi(user);
   const maxAge = 7 * 24 * 60 * 60;
-  const secure = IS_PROD ? '; Secure' : '';
+  const attrs = IS_PROD ? 'SameSite=None; Secure' : 'SameSite=Lax';
   res.setHeader(
     'Set-Cookie',
-    `sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure}`
+    `sid=${encodeURIComponent(token)}; HttpOnly; Path=/; ${attrs}; Max-Age=${maxAge}`
   );
 }
 
 function hapusCookieLogin(res) {
-  const secure = IS_PROD ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
+  const attrs = IS_PROD ? 'SameSite=None; Secure' : 'SameSite=Lax';
+  res.setHeader('Set-Cookie', `sid=; HttpOnly; Path=/; ${attrs}; Max-Age=0`);
 }
 
 function wajibLogin(req, res, next) {
