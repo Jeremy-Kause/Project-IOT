@@ -339,6 +339,15 @@ async function ambilDataTerbaruSesi(sesiId, limit = 60) {
   return rows.reverse();
 }
 
+async function hapusSesi(sesiId) {
+  if (isPostgres) {
+    const res = await pgPool.query('DELETE FROM sesi_rekaman WHERE id = $1', [sesiId]);
+    return res.rowCount > 0;
+  }
+  const [res] = await mysqlPool.query('DELETE FROM sesi_rekaman WHERE id = ?', [sesiId]);
+  return res.affectedRows > 0;
+}
+
 async function closeDB() {
   if (pgPool) await pgPool.end();
   if (mysqlPool) await mysqlPool.end();
@@ -357,4 +366,5 @@ module.exports = {
   daftarSesi,
   detailSesi,
   ambilDataTerbaruSesi,
+  hapusSesi,
 };

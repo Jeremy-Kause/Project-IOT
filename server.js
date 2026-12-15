@@ -351,6 +351,26 @@ app.get('/api/sesi/:id', wajibLogin, async (req, res) => {
   }
 });
 
+app.delete('/api/sesi/:id', wajibLogin, async (req, res) => {
+  if (!dbReady) return res.status(503).json({ error: 'Database belum terhubung' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'ID rekaman tidak valid' });
+  }
+  try {
+    if (sesiAktif && String(sesiAktif.id) === String(id)) {
+      sesiAktif = null;
+      broadcastStatus();
+    }
+    const ok = await db.hapusSesi(id);
+    if (!ok) return res.status(404).json({ error: 'Rekaman tidak ditemukan' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[API] DELETE /api/sesi/:id error:', err.message);
+    res.status(500).json({ error: 'Gagal menghapus rekaman' });
+  }
+});
+
 app.get('*', (req, res) => {
   const indexPath = path.join(reactDist, 'index.html');
   if (fs.existsSync(indexPath)) return res.sendFile(indexPath);

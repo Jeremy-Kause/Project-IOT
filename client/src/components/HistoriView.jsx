@@ -7,6 +7,7 @@ export default function HistoriView({ refreshSignal }) {
   const [selectedId, setSelectedId] = useState('');
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
 
   const muatDaftarSesi = useCallback(async () => {
@@ -60,6 +61,29 @@ export default function HistoriView({ refreshSignal }) {
   }, [selectedId]);
 
   const tanggalRekam = detail?.sesi ? fmtTanggal(detail.sesi.waktu_mulai) : '';
+  const namaTerpilih =
+    detail?.sesi?.nama_rekaman ||
+    sesiList.find((s) => String(s.id) === String(selectedId))?.nama_rekaman ||
+    'rekaman ini';
+
+  const handleHapus = async () => {
+    if (!selectedId || deleting) return;
+    if (!window.confirm(`Hapus ${namaTerpilih}?`)) return;
+    setDeleting(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/sesi/${selectedId}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Gagal menghapus rekaman');
+      setSelectedId('');
+      setDetail(null);
+      await muatDaftarSesi();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <section className="card panel">
@@ -84,9 +108,18 @@ export default function HistoriView({ refreshSignal }) {
 
         {tanggalRekam && <span className="date-label">{tanggalRekam}</span>}
 
-        <button className="btn btn-primary" onClick={muatDaftarSesi}>
-          Refresh
-        </button>
+        <div className="histori-actions">
+          <button
+            className="btn btn-outline btn-danger"
+            onClick={handleHapus}
+            disabled={!selectedId || deleting}
+          >
+            {deleting ? 'Menghapus...' : 'Hapus'}
+          </button>
+          <button className="btn btn-primary" onClick={muatDaftarSesi}>
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && <div className="alert-error">{error}</div>}

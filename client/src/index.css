@@ -229,8 +229,13 @@ select:focus {
   color: var(--text);
 }
 
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   border-color: var(--primary);
+}
+
+.btn-danger:hover:not(:disabled) {
+  border-color: #dc2626;
+  color: #dc2626;
 }
 
 .btn-full {
@@ -277,6 +282,12 @@ select:focus {
   font-weight: 600;
   color: var(--text);
   margin-right: auto;
+}
+
+.histori-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ==================== CHART ==================== */
