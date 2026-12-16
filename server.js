@@ -351,6 +351,30 @@ app.get('/api/sesi/:id', wajibLogin, async (req, res) => {
   }
 });
 
+app.patch('/api/sesi/:id', wajibLogin, async (req, res) => {
+  if (!dbReady) return res.status(503).json({ error: 'Database belum terhubung' });
+  const id = Number(req.params.id);
+  const nama = String(req.body?.nama || '').trim();
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'ID rekaman tidak valid' });
+  }
+  if (nama.length < 1 || nama.length > 50) {
+    return res.status(400).json({ error: 'Nama rekaman harus 1–50 karakter' });
+  }
+  try {
+    const hasil = await db.ubahNamaSesi(id, nama);
+    if (!hasil) return res.status(404).json({ error: 'Rekaman tidak ditemukan' });
+    if (sesiAktif && String(sesiAktif.id) === String(id)) {
+      sesiAktif = { ...sesiAktif, nama_rekaman: hasil.nama_rekaman };
+      broadcastStatus();
+    }
+    res.json({ sesi: hasil });
+  } catch (err) {
+    console.error('[API] PATCH /api/sesi/:id error:', err.message);
+    res.status(500).json({ error: 'Gagal mengubah nama rekaman' });
+  }
+});
+
 app.delete('/api/sesi/:id', wajibLogin, async (req, res) => {
   if (!dbReady) return res.status(503).json({ error: 'Database belum terhubung' });
   const id = Number(req.params.id);

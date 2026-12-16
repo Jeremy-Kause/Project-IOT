@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import VibrationChart from './VibrationChart';
-import { fmtJam, fmtTanggal } from '../utils/format';
+import { fmtJam, fmtTanggal, kunciTanggal } from '../utils/format';
 
 export default function HistoriView({ refreshSignal }) {
   const [sesiList, setSesiList] = useState([]);
+  const [selectedTanggal, setSelectedTanggal] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [editingNama, setEditingNama] = useState(false);
+  const [draftNama, setDraftNama] = useState('');
   const [error, setError] = useState('');
 
   const muatDaftarSesi = useCallback(async () => {
@@ -16,12 +19,7 @@ export default function HistoriView({ refreshSignal }) {
       const res = await fetch('/api/sesi');
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Gagal memuat daftar');
-      const list = json.sesi || [];
-      setSesiList(list);
-      setSelectedId((prev) => {
-        if (prev && list.some((s) => String(s.id) === String(prev))) return prev;
-        return list.length > 0 ? String(list[0].id) : '';
-      });
+      setSesiList(json.sesi || []);
     } catch (err) {
       setError(err.message);
     }
@@ -31,6 +29,51 @@ export default function HistoriView({ refreshSignal }) {
     muatDaftarSesi();
   }, [refreshSignal, muatDaftarSesi]);
 
+  // Kelompokkan daftar rekaman berdasarkan tanggal (terbaru di atas)
+  const daftarTanggal = useMemo(() => {
+    const map = new Map();
+    for (const s of sesiList) {
+      const key = kunciTanggal(s.waktu_mulai);
+      if (!key) continue;
+      if (!map.has(key)) {
+        map.set(key, { key, label: fmtTanggal(s.waktu_mulai), items: [] });
+      }
+      map.get(key).items.push(s);
+    }
+    return Array.from(map.values());
+  }, [sesiList]);
+
+  // Pastikan tanggal terpilih selalu valid
+  useEffect(() => {
+    if (daftarTanggal.length === 0) {
+      setSelectedTanggal('');
+      return;
+    }
+    setSelectedTanggal((prev) =>
+      prev && daftarTanggal.some((t) => t.key === prev) ? prev : daftarTanggal[0].key
+    );
+  }, [daftarTanggal]);
+
+  // Daftar rekaman yang hanya ada pada tanggal terpilih
+  const rekamanDiTanggal = useMemo(() => {
+    const grup = daftarTanggal.find((t) => t.key === selectedTanggal);
+    return grup ? grup.items : [];
+  }, [daftarTanggal, selectedTanggal]);
+
+  // Pastikan rekaman terpilih selalu valid di dalam tanggal terpilih
+  useEffect(() => {
+    if (rekamanDiTanggal.length === 0) {
+      setSelectedId('');
+      return;
+    }
+    setSelectedId((prev) =>
+      prev && rekamanDiTanggal.some((s) => String(s.id) === String(prev))
+        ? prev
+        : String(rekamanDiTanggal[0].id)
+    );
+  }, [rekamanDiTanggal]);
+
+  // Muat detail grafik & tabel untuk rekaman terpilih
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
@@ -60,20 +103,74 @@ export default function HistoriView({ refreshSignal }) {
     };
   }, [selectedId]);
 
-  const tanggalRekam = detail?.sesi ? fmtTanggal(detail.sesi.waktu_mulai) : '';
+  useEffect(() => {
+    setEditingNama(false);
+    setDraftNama('');
+  }, [selectedId]);
+
   const namaTerpilih =
     detail?.sesi?.nama_rekaman ||
-    sesiList.find((s) => String(s.id) === String(selectedId))?.nama_rekaman ||
+    rekamanDiTanggal.find((s) => String(s.id) === String(selectedId))?.nama_rekaman ||
     'rekaman ini';
 
+  const mulaiUbahNama = () => {
+    if (!selectedId || busy) return;
+    setError('');
+    setDraftNama(namaTerpilih);
+    setEditingNama(true);
+  };
+
+  const handleSimpanNama = async (e) => {
+    e.preventDefault();
+    if (!selectedId || busy) return;
+    const nama = draftNama.trim();
+    if (!nama) return;
+
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/sesi/${selectedId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nama }),
+      });
+      const text = await res.text();
+      let json = {};
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error('Server belum di-restart. Jalankan ulang npm start di folder web.');
+      }
+      if (!res.ok) throw new Error(json.error || 'Gagal mengubah nama');
+
+      setSesiList((prev) =>
+        prev.map((s) => (String(s.id) === String(selectedId) ? { ...s, nama_rekaman: nama } : s))
+      );
+      setDetail((prev) =>
+        prev ? { ...prev, sesi: { ...prev.sesi, nama_rekaman: nama } } : prev
+      );
+      setEditingNama(false);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleHapus = async () => {
-    if (!selectedId || deleting) return;
+    if (!selectedId || busy) return;
     if (!window.confirm(`Hapus ${namaTerpilih}?`)) return;
-    setDeleting(true);
+    setBusy(true);
     setError('');
     try {
       const res = await fetch(`/api/sesi/${selectedId}`, { method: 'DELETE' });
-      const json = await res.json();
+      const text = await res.text();
+      let json = {};
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error('Server belum di-restart. Jalankan ulang npm start di folder web.');
+      }
       if (!res.ok) throw new Error(json.error || 'Gagal menghapus rekaman');
       setSelectedId('');
       setDetail(null);
@@ -81,46 +178,100 @@ export default function HistoriView({ refreshSignal }) {
     } catch (err) {
       setError(err.message);
     } finally {
-      setDeleting(false);
+      setBusy(false);
     }
   };
 
   return (
     <section className="card panel">
       <div className="histori-bar">
-        <select
-          className="rekaman-select"
-          aria-label="Pilih Rekaman"
-          value={selectedId}
-          onChange={(e) => setSelectedId(e.target.value)}
-          disabled={sesiList.length === 0}
-        >
-          {sesiList.length === 0 ? (
-            <option value="">Belum ada rekaman</option>
-          ) : (
-            sesiList.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.nama_rekaman}
-              </option>
-            ))
-          )}
-        </select>
+        <div className="histori-selects">
+          <select
+            className="rekaman-select"
+            aria-label="Pilih Tanggal"
+            value={selectedTanggal}
+            onChange={(e) => setSelectedTanggal(e.target.value)}
+            disabled={daftarTanggal.length === 0}
+          >
+            {daftarTanggal.length === 0 ? (
+              <option value="">Belum ada tanggal</option>
+            ) : (
+              daftarTanggal.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.label}
+                </option>
+              ))
+            )}
+          </select>
 
-        {tanggalRekam && <span className="date-label">{tanggalRekam}</span>}
+          <select
+            className="rekaman-select"
+            aria-label="Pilih Rekaman"
+            value={selectedId}
+            onChange={(e) => setSelectedId(e.target.value)}
+            disabled={rekamanDiTanggal.length === 0}
+          >
+            {rekamanDiTanggal.length === 0 ? (
+              <option value="">Belum ada rekaman</option>
+            ) : (
+              rekamanDiTanggal.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.nama_rekaman}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
 
         <div className="histori-actions">
           <button
+            className="btn btn-outline"
+            onClick={mulaiUbahNama}
+            disabled={!selectedId || busy}
+          >
+            Ubah Nama
+          </button>
+          <button
             className="btn btn-outline btn-danger"
             onClick={handleHapus}
-            disabled={!selectedId || deleting}
+            disabled={!selectedId || busy}
           >
-            {deleting ? 'Menghapus...' : 'Hapus'}
+            Hapus
           </button>
           <button className="btn btn-primary" onClick={muatDaftarSesi}>
             Refresh
           </button>
         </div>
       </div>
+
+      {editingNama && (
+        <form className="rename-bar" onSubmit={handleSimpanNama}>
+          <input
+            type="text"
+            className="rename-input"
+            value={draftNama}
+            onChange={(e) => setDraftNama(e.target.value)}
+            maxLength={50}
+            placeholder="Nama rekaman baru"
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setEditingNama(false);
+            }}
+            required
+          />
+          <button type="submit" className="btn btn-primary" disabled={busy || !draftNama.trim()}>
+            {busy ? 'Menyimpan...' : 'Simpan'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setEditingNama(false)}
+            disabled={busy}
+          >
+            Batal
+          </button>
+        </form>
+      )}
 
       {error && <div className="alert-error">{error}</div>}
 
