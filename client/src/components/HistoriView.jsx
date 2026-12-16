@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import VibrationChart from './VibrationChart';
-import { fmtJam, fmtTanggal, kunciTanggal } from '../utils/format';
+import HistoriToolbar from './HistoriToolbar';
+import HistoriChartCard from './HistoriChartCard';
+import HistoriTableCard from './HistoriTableCard';
+import { fmtTanggal, kunciTanggal } from '../utils/format';
+
+async function bacaJsonAman(res) {
+  const text = await res.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error('Server sedang tidak merespons. Coba muat ulang beberapa saat lagi.');
+  }
+}
 
 export default function HistoriView({ refreshSignal }) {
   const [sesiList, setSesiList] = useState([]);
@@ -17,7 +28,7 @@ export default function HistoriView({ refreshSignal }) {
     setError('');
     try {
       const res = await fetch('/api/sesi');
-      const json = await res.json();
+      const json = await bacaJsonAman(res);
       if (!res.ok) throw new Error(json.error || 'Gagal memuat daftar');
       setSesiList(json.sesi || []);
     } catch (err) {
@@ -84,7 +95,7 @@ export default function HistoriView({ refreshSignal }) {
     setError('');
     fetch(`/api/sesi/${selectedId}`)
       .then(async (res) => {
-        const json = await res.json();
+        const json = await bacaJsonAman(res);
         if (!res.ok) throw new Error(json.error || 'Gagal memuat data');
         return json;
       })
@@ -111,12 +122,12 @@ export default function HistoriView({ refreshSignal }) {
   const namaTerpilih =
     detail?.sesi?.nama_rekaman ||
     rekamanDiTanggal.find((s) => String(s.id) === String(selectedId))?.nama_rekaman ||
-    'rekaman ini';
+    '';
 
   const mulaiUbahNama = () => {
     if (!selectedId || busy) return;
     setError('');
-    setDraftNama(namaTerpilih);
+    setDraftNama(namaTerpilih || 'rekaman ini');
     setEditingNama(true);
   };
 
@@ -134,13 +145,7 @@ export default function HistoriView({ refreshSignal }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nama }),
       });
-      const text = await res.text();
-      let json = {};
-      try {
-        json = JSON.parse(text);
-      } catch {
-        throw new Error('Server belum di-restart. Jalankan ulang npm start di folder web.');
-      }
+      const json = await bacaJsonAman(res);
       if (!res.ok) throw new Error(json.error || 'Gagal mengubah nama');
 
       setSesiList((prev) =>
@@ -159,18 +164,12 @@ export default function HistoriView({ refreshSignal }) {
 
   const handleHapus = async () => {
     if (!selectedId || busy) return;
-    if (!window.confirm(`Hapus ${namaTerpilih}?`)) return;
+    if (!window.confirm(`Hapus ${namaTerpilih || 'rekaman ini'}?`)) return;
     setBusy(true);
     setError('');
     try {
       const res = await fetch(`/api/sesi/${selectedId}`, { method: 'DELETE' });
-      const text = await res.text();
-      let json = {};
-      try {
-        json = JSON.parse(text);
-      } catch {
-        throw new Error('Server belum di-restart. Jalankan ulang npm start di folder web.');
-      }
+      const json = await bacaJsonAman(res);
       if (!res.ok) throw new Error(json.error || 'Gagal menghapus rekaman');
       setSelectedId('');
       setDetail(null);
@@ -182,135 +181,36 @@ export default function HistoriView({ refreshSignal }) {
     }
   };
 
+  const dataRekaman = detail?.data || [];
+
   return (
-    <section className="card panel">
-      <div className="histori-bar">
-        <div className="histori-selects">
-          <select
-            className="rekaman-select"
-            aria-label="Pilih Tanggal"
-            value={selectedTanggal}
-            onChange={(e) => setSelectedTanggal(e.target.value)}
-            disabled={daftarTanggal.length === 0}
-          >
-            {daftarTanggal.length === 0 ? (
-              <option value="">Belum ada tanggal</option>
-            ) : (
-              daftarTanggal.map((t) => (
-                <option key={t.key} value={t.key}>
-                  {t.label}
-                </option>
-              ))
-            )}
-          </select>
+    <div className="histori-stack">
+      <HistoriToolbar
+        daftarTanggal={daftarTanggal}
+        selectedTanggal={selectedTanggal}
+        onChangeTanggal={setSelectedTanggal}
+        rekamanDiTanggal={rekamanDiTanggal}
+        selectedId={selectedId}
+        onChangeSesi={setSelectedId}
+        busy={busy}
+        onStartRename={mulaiUbahNama}
+        onDelete={handleHapus}
+        onRefresh={muatDaftarSesi}
+        editingNama={editingNama}
+        draftNama={draftNama}
+        onChangeDraftNama={setDraftNama}
+        onSubmitNama={handleSimpanNama}
+        onCancelNama={() => setEditingNama(false)}
+        error={error}
+      />
 
-          <select
-            className="rekaman-select"
-            aria-label="Pilih Rekaman"
-            value={selectedId}
-            onChange={(e) => setSelectedId(e.target.value)}
-            disabled={rekamanDiTanggal.length === 0}
-          >
-            {rekamanDiTanggal.length === 0 ? (
-              <option value="">Belum ada rekaman</option>
-            ) : (
-              rekamanDiTanggal.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.nama_rekaman}
-                </option>
-              ))
-            )}
-          </select>
-        </div>
+      <HistoriChartCard
+        namaRekaman={selectedId ? namaTerpilih : ''}
+        data={dataRekaman}
+        loading={loading}
+      />
 
-        <div className="histori-actions">
-          <button
-            className="btn btn-outline"
-            onClick={mulaiUbahNama}
-            disabled={!selectedId || busy}
-          >
-            Ubah Nama
-          </button>
-          <button
-            className="btn btn-outline btn-danger"
-            onClick={handleHapus}
-            disabled={!selectedId || busy}
-          >
-            Hapus
-          </button>
-          <button className="btn btn-primary" onClick={muatDaftarSesi}>
-            Refresh
-          </button>
-        </div>
-      </div>
-
-      {editingNama && (
-        <form className="rename-bar" onSubmit={handleSimpanNama}>
-          <input
-            type="text"
-            className="rename-input"
-            value={draftNama}
-            onChange={(e) => setDraftNama(e.target.value)}
-            maxLength={50}
-            placeholder="Nama rekaman baru"
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setEditingNama(false);
-            }}
-            required
-          />
-          <button type="submit" className="btn btn-primary" disabled={busy || !draftNama.trim()}>
-            {busy ? 'Menyimpan...' : 'Simpan'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => setEditingNama(false)}
-            disabled={busy}
-          >
-            Batal
-          </button>
-        </form>
-      )}
-
-      {error && <div className="alert-error">{error}</div>}
-
-      {loading ? (
-        <div className="chart-empty">Memuat...</div>
-      ) : (
-        <>
-          <VibrationChart
-            data={detail?.data || []}
-            showBrush={true}
-            emptyText="Belum ada data"
-          />
-
-          {detail?.data?.length > 0 && (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Waktu</th>
-                    <th>RMS (dps)</th>
-                    <th>Norm</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detail.data.map((r) => (
-                    <tr key={r.id}>
-                      <td>{fmtJam(r.waktu)}</td>
-                      <td>{Number(r.rms).toFixed(2)}</td>
-                      <td>{Number(r.norm ?? 0).toFixed(3)}</td>
-                      <td className="td-status">{r.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
-    </section>
+      <HistoriTableCard data={dataRekaman} loading={loading} />
+    </div>
   );
 }

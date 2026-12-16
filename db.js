@@ -1,19 +1,42 @@
-const isPostgres = Boolean(process.env.DATABASE_URL);
+const rawDatabaseUrl = (process.env.DATABASE_URL || '').trim();
+const isPostgres = Boolean(rawDatabaseUrl);
 
 let pgPool = null;
 let mysqlPool = null;
 
-if (isPostgres) {
-  const { Pool } = require('pg');
-  const url = process.env.DATABASE_URL;
-  const isLocal = url.includes('localhost') || url.includes('127.0.0.1');
-  pgPool = new Pool({
-    connectionString: url,
-    ssl: isLocal ? false : { rejectUnauthorized: false },
+function buildPgPoolConfig(rawUrl) {
+  const isLocal = rawUrl.includes('localhost') || rawUrl.includes('127.0.0.1');
+  let connectionString = rawUrl;
+  let ssl = isLocal ? false : undefined;
+
+  if (!isLocal) {
+    try {
+      const parsed = new URL(rawUrl);
+      const sslmode = parsed.searchParams.get('sslmode');
+      if (!sslmode) {
+        ssl = { rejectUnauthorized: false };
+      } else if (sslmode === 'require' && !parsed.searchParams.has('uselibpqcompat')) {
+        // Hindari deprecation warning pg v8.x dengan verifikasi sertifikat TLS penuh (didukung Neon)
+        parsed.searchParams.set('sslmode', 'verify-full');
+        connectionString = parsed.toString();
+      }
+    } catch {
+      ssl = { rejectUnauthorized: false };
+    }
+  }
+
+  return {
+    connectionString,
+    ...(ssl !== undefined ? { ssl } : {}),
     max: 5,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 10000,
-  });
+    connectionTimeoutMillis: 15000,
+  };
+}
+
+if (isPostgres) {
+  const { Pool } = require('pg');
+  pgPool = new Pool(buildPgPoolConfig(rawDatabaseUrl));
   // Neon mematikan koneksi idle setelah ~5 menit; wajib tangani agar server tidak crash
   pgPool.on('error', (err) => {
     console.error('[DB] Koneksi idle PostgreSQL terputus:', err.message);

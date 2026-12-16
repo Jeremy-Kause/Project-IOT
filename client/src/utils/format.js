@@ -1,15 +1,25 @@
+const WIB_TZ = 'Asia/Jakarta';
+
+const fmtKeyWib = new Intl.DateTimeFormat('en-CA', {
+  timeZone: WIB_TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export function kunciTanggal(iso) {
   if (!iso) return '';
   const d = new Date(iso);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  if (Number.isNaN(d.getTime())) return '';
+  return fmtKeyWib.format(d);
 }
 
 export function fmtTanggal(iso) {
   if (!iso) return '-';
-  return new Date(iso).toLocaleDateString('id-ID', {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('id-ID', {
+    timeZone: WIB_TZ,
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -18,17 +28,12 @@ export function fmtTanggal(iso) {
 
 export function fmtJam(iso) {
   if (!iso) return '-';
-  return new Date(iso).toLocaleTimeString('id-ID', {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleTimeString('id-ID', {
+    timeZone: WIB_TZ,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  });
-}
-
-export function fmtJamPendek(iso) {
-  if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('id-ID', {
-    hour: '2-digit',
-    minute: '2-digit',
   });
 }

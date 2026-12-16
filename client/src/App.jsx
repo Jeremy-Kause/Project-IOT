@@ -28,39 +28,55 @@ export default function App() {
     const es = new EventSource('/api/live');
 
     es.addEventListener('init', (e) => {
-      const state = JSON.parse(e.data);
-      setRekam(Boolean(state.rekam));
-      setSesiAktif(state.sesiAktif || null);
-      sesiAktifIdRef.current = state.sesiAktif ? state.sesiAktif.id : null;
-      setDataLive(Array.isArray(state.riwayatAktif) ? state.riwayatAktif : []);
+      try {
+        const state = JSON.parse(e.data);
+        setRekam(Boolean(state.rekam));
+        setSesiAktif(state.sesiAktif || null);
+        sesiAktifIdRef.current = state.sesiAktif ? state.sesiAktif.id : null;
+        setDataLive(Array.isArray(state.riwayatAktif) ? state.riwayatAktif : []);
+      } catch {
+        // Abaikan frame SSE yang tidak valid
+      }
     });
 
     es.addEventListener('status', (e) => {
-      const state = JSON.parse(e.data);
-      setRekam(Boolean(state.rekam));
-      setSesiAktif(state.sesiAktif || null);
+      try {
+        const state = JSON.parse(e.data);
+        setRekam(Boolean(state.rekam));
+        setSesiAktif(state.sesiAktif || null);
 
-      const nextId = state.sesiAktif ? state.sesiAktif.id : null;
-      if (nextId !== sesiAktifIdRef.current) {
-        sesiAktifIdRef.current = nextId;
-        if (nextId) setDataLive([]);
-        setHistoriSignal((n) => n + 1);
+        const nextId = state.sesiAktif ? state.sesiAktif.id : null;
+        if (nextId !== sesiAktifIdRef.current) {
+          sesiAktifIdRef.current = nextId;
+          if (nextId) setDataLive([]);
+          setHistoriSignal((n) => n + 1);
+        }
+      } catch {
+        // Abaikan frame SSE yang tidak valid
       }
     });
 
     es.addEventListener('data', (e) => {
-      const row = JSON.parse(e.data);
-      setDataLive((prev) => {
-        const next = [...prev, row];
-        return next.length > 60 ? next.slice(-60) : next;
-      });
+      try {
+        const row = JSON.parse(e.data);
+        setDataLive((prev) => {
+          const next = [...prev, row];
+          return next.length > 60 ? next.slice(-60) : next;
+        });
+      } catch {
+        // Abaikan frame SSE yang tidak valid
+      }
     });
 
     return () => es.close();
   }, [user]);
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Tetap keluar di UI meski jaringan sedang bermasalah
+    }
     setUser(null);
     setDataLive([]);
     setRekam(false);

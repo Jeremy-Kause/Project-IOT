@@ -8,20 +8,32 @@ const db = require('./db');
 
 const PORT = Number(process.env.PORT) || 3001;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const DISABLE_REGISTER = process.env.DISABLE_REGISTER === 'true';
 const MQTT_BROKER = process.env.MQTT_BROKER || 'mqtt://broker.emqx.io:1883';
 const TOPIC_GYRO = process.env.TOPIC_GYRO || 'jerdan/iot/gyro';
 const TOPIC_CONTROL = process.env.TOPIC_CONTROL || 'jerdan/iot/control';
 const SESSION_SECRET =
-  process.env.SESSION_SECRET ||
+  (process.env.SESSION_SECRET || '').trim() ||
   crypto
     .createHash('sha256')
-    .update(process.env.DATABASE_URL || 'iot-getaran-local-secret')
+    .update((process.env.DATABASE_URL || '').trim() || 'iot-getaran-local-secret')
     .digest('hex');
 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 app.use(express.json({ limit: '16kb' }));
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Format JSON tidak valid' });
+  }
+  next(err);
+});
 
 const reactDist = path.join(__dirname, 'client', 'dist');
 if (fs.existsSync(reactDist)) {
@@ -33,6 +45,7 @@ let dbReady = false;
 let mqttConnected = false;
 let sesiAktif = null;
 let prosesSesiPromise = null;
+let sesiGen = 0;
 let mqttClient = null;
 const sseClients = new Set();
 
@@ -148,19 +161,31 @@ function validasiPayloadGyro(raw) {
 
 async function tanganiStart() {
   if (!dbReady || sesiAktif) return;
+  const gen = sesiGen;
   if (!prosesSesiPromise) {
     prosesSesiPromise = db.mulaiSesi().finally(() => {
       prosesSesiPromise = null;
     });
   }
-  sesiAktif = await prosesSesiPromise;
+  const sesiBaru = await prosesSesiPromise;
+  if (gen !== sesiGen) return;
+  sesiAktif = sesiBaru;
   console.log(`[SESI] Mulai ${sesiAktif.nama_rekaman} (id=${sesiAktif.id})`);
   broadcastStatus();
 }
 
 async function tanganiStop() {
   if (!dbReady) return;
-  const id = sesiAktif ? sesiAktif.id : null;
+  sesiGen += 1;
+  let pendingSesi = null;
+  if (prosesSesiPromise) {
+    try {
+      pendingSesi = await prosesSesiPromise;
+    } catch {
+      // Lanjut tutup sesi aktif di DB jika ada
+    }
+  }
+  const id = sesiAktif ? sesiAktif.id : pendingSesi ? pendingSesi.id : null;
   const ditutup = await db.tutupSesi(id);
   sesiAktif = null;
   if (ditutup) {
@@ -229,6 +254,9 @@ app.get('/api/auth/me', (req, res) => {
 });
 
 app.post('/api/auth/register', async (req, res) => {
+  if (DISABLE_REGISTER) {
+    return res.status(403).json({ error: 'Pendaftaran akun baru sedang dinonaktifkan' });
+  }
   if (!dbReady) return res.status(503).json({ error: 'Database belum terhubung' });
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
@@ -290,6 +318,16 @@ app.get('/api/live', wajibLogin, async (req, res) => {
 
   sseClients.add(res);
 
+  let closed = false;
+  let keepAlive = null;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (keepAlive) clearInterval(keepAlive);
+    sseClients.delete(res);
+  };
+  req.on('close', cleanup);
+
   let riwayatAktif = [];
   if (dbReady && sesiAktif) {
     try {
@@ -298,6 +336,8 @@ app.get('/api/live', wajibLogin, async (req, res) => {
       console.error('[LIVE] Gagal muat sesi aktif:', err.message);
     }
   }
+
+  if (closed || res.writableEnded) return;
 
   res.write(
     `event: init\ndata: ${JSON.stringify({
@@ -309,19 +349,14 @@ app.get('/api/live', wajibLogin, async (req, res) => {
     })}\n\n`
   );
 
-  const keepAlive = setInterval(() => {
+  keepAlive = setInterval(() => {
     try {
       res.write(': ping\n\n');
     } catch {
-      clearInterval(keepAlive);
-      sseClients.delete(res);
+      cleanup();
     }
   }, 25000);
-
-  req.on('close', () => {
-    clearInterval(keepAlive);
-    sseClients.delete(res);
-  });
+  keepAlive.unref();
 });
 
 app.get('/api/sesi', wajibLogin, async (req, res) => {
@@ -401,6 +436,12 @@ app.get('*', (req, res) => {
   res.status(503).send('Frontend React belum dibuild. Jalankan: npm run build di folder web/');
 });
 
+app.use((err, req, res, next) => {
+  console.error('[WEB] Unhandled error:', err?.message || err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Terjadi kesalahan pada server' });
+});
+
 // ===================== STARTUP & SHUTDOWN =====================
 async function cobaKoneksiDB() {
   if (dbReady) return;
@@ -423,6 +464,7 @@ async function start() {
     if (dbReady) clearInterval(dbRetry);
     else cobaKoneksiDB();
   }, 10000);
+  dbRetry.unref();
 
   mulaiMQTT();
 
@@ -430,9 +472,24 @@ async function start() {
     console.log(`[WEB] Server berjalan di port ${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(dbRetry);
     if (mqttClient) mqttClient.end(true);
+    for (const res of sseClients) {
+      try {
+        res.end();
+      } catch {
+        // Abaikan error saat menutup stream SSE
+      }
+    }
+    sseClients.clear();
+
+    const forceTimer = setTimeout(() => process.exit(0), 5000);
+    forceTimer.unref();
+
     server.close(async () => {
       await db.closeDB().catch(() => {});
       process.exit(0);
@@ -441,6 +498,12 @@ async function start() {
 
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    console.error('[WEB] Unhandled rejection:', reason?.message || reason);
+  });
 }
 
-start();
+start().catch((err) => {
+  console.error('[FATAL] Gagal menjalankan server:', err?.message || err);
+  process.exit(1);
+});

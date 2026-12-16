@@ -19,7 +19,13 @@ export default function AuthView({ onSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
-      const json = await res.json();
+      const text = await res.text();
+      let json = {};
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error('Server sedang tidak merespons. Coba beberapa saat lagi.');
+      }
       if (!res.ok) throw new Error(json.error || 'Terjadi kesalahan');
       onSuccess(json.user);
     } catch (err) {
